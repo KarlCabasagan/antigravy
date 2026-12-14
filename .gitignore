@@ -1,0 +1,6 @@
+.archify/
+*.log
+node_modules/
+docs/*.delivery.json
+docs/*.delivery-pending.json
+docs/.archify-delivery-lock.json

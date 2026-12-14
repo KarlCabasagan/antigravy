@@ -1,0 +1,10 @@
+{
+  "name": "antigravy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-clone smart installer and launcher for Karulito models via agy-ka CLI and Antigravy App.",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
