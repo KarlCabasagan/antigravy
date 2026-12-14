@@ -94,6 +94,39 @@ main() {
     printf '%s\n' "${line#Icon=}"
   }
 
+  find_macos_icon() {
+    local bundle="$1"
+    local icns
+    for icns in "$bundle"/Contents/Resources/*.icns; do
+      if [ -f "$icns" ]; then
+        printf '%s\n' "$icns"
+        return 0
+      fi
+    done
+    return 1
+  }
+
+  find_macos_exec() {
+    local bundle="$1"
+    local plist="$bundle/Contents/Info.plist"
+    local exe_name='' candidate
+    if [ -f "$plist" ] && command -v awk >/dev/null 2>&1; then
+      exe_name="$(awk '/<key>CFBundleExecutable<\/key>/{found=1; next} found && /<string>/{sub(/.*<string>/, ""); sub(/<\/string>.*/, ""); print; exit}' "$plist" 2>/dev/null || true)"
+    fi
+    for candidate in \
+      ${exe_name:+"$bundle/Contents/MacOS/$exe_name"} \
+      "$bundle/Contents/MacOS/Antigravity" \
+      "$bundle/Contents/MacOS/Electron"
+    do
+      [ -n "$candidate" ] || continue
+      if [ -x "$candidate" ] || { [ -n "${KA_TEST_APP_PATH:-}" ] && [ -f "$candidate" ]; }; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+    return 1
+  }
+
   find_app_surface() {
     APP_EXEC=''
     APP_BUNDLE=''
@@ -103,11 +136,12 @@ main() {
       if [ "$KA_TEST_APP_PATH" = 'NONE' ]; then
         return 1
       fi
-      if [ "$platform" = 'macos' ] && [ -d "$KA_TEST_APP_PATH" ] && [ -f "$KA_TEST_APP_PATH/Contents/MacOS/Antigravity" ]; then
-        APP_BUNDLE="$KA_TEST_APP_PATH"
-        APP_EXEC="$KA_TEST_APP_PATH/Contents/MacOS/Antigravity"
-        APP_ICON="$(ls "$KA_TEST_APP_PATH"/Contents/Resources/*.icns 2>/dev/null | head -n1 || true)"
-        return 0
+      if [ "$platform" = 'macos' ] && [ -d "$KA_TEST_APP_PATH" ]; then
+        if APP_EXEC="$(find_macos_exec "$KA_TEST_APP_PATH")"; then
+          APP_BUNDLE="$KA_TEST_APP_PATH"
+          APP_ICON="$(find_macos_icon "$KA_TEST_APP_PATH" || true)"
+          return 0
+        fi
       fi
       if [ -f "$KA_TEST_APP_PATH" ] || [ -x "$KA_TEST_APP_PATH" ]; then
         APP_EXEC="$KA_TEST_APP_PATH"
@@ -117,11 +151,12 @@ main() {
     fi
 
     if [ -n "${ANTIGRAVY_APP_PATH:-}" ]; then
-      if [ "$platform" = 'macos' ] && [ -d "$ANTIGRAVY_APP_PATH" ] && [ -x "$ANTIGRAVY_APP_PATH/Contents/MacOS/Antigravity" ]; then
-        APP_BUNDLE="$ANTIGRAVY_APP_PATH"
-        APP_EXEC="$ANTIGRAVY_APP_PATH/Contents/MacOS/Antigravity"
-        APP_ICON="$(ls "$ANTIGRAVY_APP_PATH"/Contents/Resources/*.icns 2>/dev/null | head -n1 || true)"
-        return 0
+      if [ "$platform" = 'macos' ] && [ -d "$ANTIGRAVY_APP_PATH" ]; then
+        if APP_EXEC="$(find_macos_exec "$ANTIGRAVY_APP_PATH")"; then
+          APP_BUNDLE="$ANTIGRAVY_APP_PATH"
+          APP_ICON="$(find_macos_icon "$ANTIGRAVY_APP_PATH" || true)"
+          return 0
+        fi
       fi
       if [ -x "$ANTIGRAVY_APP_PATH" ]; then
         APP_EXEC="$ANTIGRAVY_APP_PATH"
@@ -135,10 +170,9 @@ main() {
         "/Applications/Antigravity.app" \
         "$user_home/Applications/Antigravity.app"
       do
-        if [ -d "$bundle" ] && [ -x "$bundle/Contents/MacOS/Antigravity" ]; then
+        if [ -d "$bundle" ] && APP_EXEC="$(find_macos_exec "$bundle")"; then
           APP_BUNDLE="$bundle"
-          APP_EXEC="$bundle/Contents/MacOS/Antigravity"
-          APP_ICON="$(ls "$bundle"/Contents/Resources/*.icns 2>/dev/null | head -n1 || true)"
+          APP_ICON="$(find_macos_icon "$bundle" || true)"
           return 0
         fi
       done
@@ -240,10 +274,10 @@ main() {
   fi
 
   local cli_json='null' app_json='null' cmd_json='null' launcher_json='null'
-  [ -n "$cli_path" ] && cli_json="$(json_str "$cli_path")"
-  [ -n "$APP_EXEC" ] && app_json="$(json_str "$APP_EXEC")"
-  [ -n "$cmd_path" ] && cmd_json="$(json_str "$cmd_path")"
-  [ -n "$launcher_path" ] && launcher_json="$(json_str "$launcher_path")"
+  if [ -n "$cli_path" ]; then cli_json="$(json_str "$cli_path")"; fi
+  if [ -n "$APP_EXEC" ]; then app_json="$(json_str "$APP_EXEC")"; fi
+  if [ -n "$cmd_path" ]; then cmd_json="$(json_str "$cmd_path")"; fi
+  if [ -n "$launcher_path" ]; then launcher_json="$(json_str "$launcher_path")"; fi
 
   cat > "$state_dir/config.json" <<EOF
 {
@@ -352,7 +386,7 @@ if is_running; then
       if ! is_running; then
         break
       fi
-      sleep 0.2
+      sleep 0.2 2>/dev/null || sleep 1
       waited=\$((waited + 1))
     done
     if is_running; then
@@ -468,23 +502,6 @@ EOF
   fi
 
   if [ "$has_cli" -eq 1 ]; then
-    local app_help_line='' app_cmd_case='' uninstall_launcher_line=''
-    if [ "$mode" = 'both' ]; then
-      app_help_line=$'  agy-ka app [--restart]      Launch Antigravy Desktop App connected to Karulito models\n'
-      app_cmd_case=$(cat <<EOF
-    app)
-      shift
-      if [ "\$#" -gt 0 ]; then
-        exec $(sq "$app_script_path") "\$@"
-      else
-        exec $(sq "$app_script_path")
-      fi
-      ;;
-EOF
-)
-      uninstall_launcher_line="      rm -rf $(sq "$launcher_path")"
-    fi
-
     cat > "$cmd_path" <<EOF
 #!/usr/bin/env bash
 set -eo pipefail
@@ -509,7 +526,14 @@ agy-ka - Karulito AI launcher for agy CLI
 Usage:
   agy-ka [args...]            Launch agy CLI connected to Karulito models
   agy-ka models               List available Karulito specialty models
-${app_help_line}  agy-ka enable               Enable Karulito models as the global default
+EOF
+    if [ "$mode" = 'both' ]; then
+      cat >> "$cmd_path" <<'EOF'
+  agy-ka app [--restart]      Launch Antigravy Desktop App connected to Karulito models
+EOF
+    fi
+    cat >> "$cmd_path" <<'EOF'
+  agy-ka enable               Enable Karulito models as the global default
   agy-ka disable              Restore default Google sign-in settings
   agy-ka status               Check Karulito gateway reachability and global mode
   agy-ka uninstall            Remove agy-ka and restore default settings
@@ -523,34 +547,34 @@ HELP_EOF
 
 python3_ready() {
   command -v python3 >/dev/null 2>&1 || return 1
-  if [ "\$(uname -s)" = 'Darwin' ] && [ "\$(command -v python3)" = '/usr/bin/python3' ]; then
+  if [ "$(uname -s)" = 'Darwin' ] && [ "$(command -v python3)" = '/usr/bin/python3' ]; then
     xcode-select -p >/dev/null 2>&1 || return 1
   fi
   python3 -c 'import json' >/dev/null 2>&1
 }
 
 enable_global() {
-  if [ ! -f "\$KA_BACKUP_EXISTED" ]; then
-    if [ -f "\$KA_SETTINGS_PATH" ]; then
-      printf '1\n' > "\$KA_BACKUP_EXISTED"
-      cp "\$KA_SETTINGS_PATH" "\$KA_BACKUP_PATH"
+  if [ ! -f "$KA_BACKUP_EXISTED" ]; then
+    if [ -f "$KA_SETTINGS_PATH" ]; then
+      printf '1\n' > "$KA_BACKUP_EXISTED"
+      cp "$KA_SETTINGS_PATH" "$KA_BACKUP_PATH"
     else
-      printf '0\n' > "\$KA_BACKUP_EXISTED"
+      printf '0\n' > "$KA_BACKUP_EXISTED"
     fi
   fi
 
-  mkdir -p "\$(dirname "\$KA_SETTINGS_PATH")"
-  if [ ! -f "\$KA_SETTINGS_PATH" ]; then
-    cat > "\$KA_SETTINGS_PATH" <<SETTINGS_EOF
+  mkdir -p "$(dirname "$KA_SETTINGS_PATH")"
+  if [ ! -f "$KA_SETTINGS_PATH" ]; then
+    cat > "$KA_SETTINGS_PATH" <<SETTINGS_EOF
 {
   "gateway": {
     "enabled": true,
-    "url": "\$KA_GATEWAY_URL",
-    "apiKey": "\$KA_GATEWAY_KEY",
+    "url": "$KA_GATEWAY_URL",
+    "apiKey": "$KA_GATEWAY_KEY",
     "wireProtocol": "openai"
   },
   "models": {
-    "defaultModelId": "\$KA_DEFAULT_MODEL"
+    "defaultModelId": "$KA_DEFAULT_MODEL"
   }
 }
 SETTINGS_EOF
@@ -558,7 +582,7 @@ SETTINGS_EOF
   fi
 
   if command -v node >/dev/null 2>&1; then
-    node - "\$KA_SETTINGS_PATH" "\$KA_GATEWAY_URL" "\$KA_GATEWAY_KEY" "\$KA_DEFAULT_MODEL" <<'NODE_EOF'
+    node - "$KA_SETTINGS_PATH" "$KA_GATEWAY_URL" "$KA_GATEWAY_KEY" "$KA_DEFAULT_MODEL" <<'NODE_EOF'
 const fs = require('fs');
 const [path, url, key, model] = process.argv.slice(2);
 const parsed = JSON.parse(fs.readFileSync(path, 'utf8'));
@@ -571,7 +595,7 @@ NODE_EOF
   fi
 
   if python3_ready; then
-    python3 - "\$KA_SETTINGS_PATH" "\$KA_GATEWAY_URL" "\$KA_GATEWAY_KEY" "\$KA_DEFAULT_MODEL" <<'PY_EOF'
+    python3 - "$KA_SETTINGS_PATH" "$KA_GATEWAY_URL" "$KA_GATEWAY_KEY" "$KA_DEFAULT_MODEL" <<'PY_EOF'
 import json, sys
 path, url, key, model = sys.argv[1:5]
 with open(path, 'r', encoding='utf-8') as f:
@@ -593,36 +617,36 @@ PY_EOF
 
   if command -v jq >/dev/null 2>&1; then
     local tmp
-    tmp="\$(mktemp)"
-    jq --arg url "\$KA_GATEWAY_URL" --arg key "\$KA_GATEWAY_KEY" --arg model "\$KA_DEFAULT_MODEL" \
-      '.gateway = ((.gateway // {}) + {enabled: true, url: \$url, apiKey: \$key, wireProtocol: "openai"}) | .models = ((.models // {}) + {defaultModelId: \$model})' \
-      "\$KA_SETTINGS_PATH" > "\$tmp"
-    mv "\$tmp" "\$KA_SETTINGS_PATH"
+    tmp="$(mktemp)"
+    jq --arg url "$KA_GATEWAY_URL" --arg key "$KA_GATEWAY_KEY" --arg model "$KA_DEFAULT_MODEL" \
+      '.gateway = ((.gateway // {}) + {enabled: true, url: $url, apiKey: $key, wireProtocol: "openai"}) | .models = ((.models // {}) + {defaultModelId: $model})' \
+      "$KA_SETTINGS_PATH" > "$tmp"
+    mv "$tmp" "$KA_SETTINGS_PATH"
     return 0
   fi
 
-  printf 'Existing settings found at %s, and python3/node/jq is needed to merge without overwriting.\n' "\$KA_SETTINGS_PATH" >&2
+  printf 'Existing settings found at %s, and python3/node/jq is needed to merge without overwriting.\n' "$KA_SETTINGS_PATH" >&2
   return 1
 }
 
 disable_global() {
-  if [ -f "\$KA_BACKUP_EXISTED" ]; then
+  if [ -f "$KA_BACKUP_EXISTED" ]; then
     local existed
-    existed="\$(cat "\$KA_BACKUP_EXISTED" 2>/dev/null || printf '0')"
-    if [ "\$existed" = '0' ]; then
-      rm -f "\$KA_SETTINGS_PATH"
-      rmdir "\$(dirname "\$KA_SETTINGS_PATH")" 2>/dev/null || true
-    elif [ -f "\$KA_BACKUP_PATH" ]; then
-      mkdir -p "\$(dirname "\$KA_SETTINGS_PATH")"
-      cp "\$KA_BACKUP_PATH" "\$KA_SETTINGS_PATH"
+    existed="$(cat "$KA_BACKUP_EXISTED" 2>/dev/null || printf '0')"
+    if [ "$existed" = '0' ]; then
+      rm -f "$KA_SETTINGS_PATH"
+      rmdir "$(dirname "$KA_SETTINGS_PATH")" 2>/dev/null || true
+    elif [ -f "$KA_BACKUP_PATH" ]; then
+      mkdir -p "$(dirname "$KA_SETTINGS_PATH")"
+      cp "$KA_BACKUP_PATH" "$KA_SETTINGS_PATH"
     fi
-    rm -f "\$KA_BACKUP_PATH" "\$KA_BACKUP_EXISTED"
+    rm -f "$KA_BACKUP_PATH" "$KA_BACKUP_EXISTED"
     return 0
   fi
 
-  [ -f "\$KA_SETTINGS_PATH" ] || return 0
+  [ -f "$KA_SETTINGS_PATH" ] || return 0
   if command -v node >/dev/null 2>&1; then
-    node - "\$KA_SETTINGS_PATH" "\$KA_DEFAULT_MODEL" <<'NODE_EOF'
+    node - "$KA_SETTINGS_PATH" "$KA_DEFAULT_MODEL" <<'NODE_EOF'
 const fs = require('fs');
 const [path, model] = process.argv.slice(2);
 const doc = JSON.parse(fs.readFileSync(path, 'utf8'));
@@ -637,7 +661,7 @@ if (!doc || Object.keys(doc).length === 0) fs.unlinkSync(path);
 else fs.writeFileSync(path, JSON.stringify(doc, null, 2) + '\n', 'utf8');
 NODE_EOF
   elif python3_ready; then
-    python3 - "\$KA_SETTINGS_PATH" "\$KA_DEFAULT_MODEL" <<'PY_EOF'
+    python3 - "$KA_SETTINGS_PATH" "$KA_DEFAULT_MODEL" <<'PY_EOF'
 import json, os, sys
 path, model = sys.argv[1:3]
 with open(path, 'r', encoding='utf-8') as f:
@@ -659,71 +683,90 @@ PY_EOF
   fi
 }
 
-cmd="\${1-}"
-if [ "\$#" -eq 1 ] && { [ "\$cmd" = '-h' ] || [ "\$cmd" = '--help' ]; }; then
+cmd="${1-}"
+if [ "$#" -eq 1 ] && { [ "$cmd" = '-h' ] || [ "$cmd" = '--help' ]; }; then
   print_help
   exit 0
 fi
 
-case "\$cmd" in
+case "$cmd" in
   help|--ka-help)
     print_help
     exit 0
     ;;
   enable)
     enable_global
-    printf "Enabled global Karulito mode in %s. Run 'agy-ka disable' to revert.\n" "\$KA_SETTINGS_PATH"
+    printf "Enabled global Karulito mode in %s. Run 'agy-ka disable' to revert.\n" "$KA_SETTINGS_PATH"
     exit 0
     ;;
   disable)
     disable_global
-    printf 'Disabled global Karulito mode and restored %s.\n' "\$KA_SETTINGS_PATH"
+    printf 'Disabled global Karulito mode and restored %s.\n' "$KA_SETTINGS_PATH"
     exit 0
     ;;
   status)
     gw_state='unreachable'
     if command -v curl >/dev/null 2>&1; then
-      if curl -fsS --max-time 5 "\$KA_GATEWAY_URL/health" 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
-        gw_state="online (\$KA_GATEWAY_URL)"
+      if curl -fsS --max-time 5 "$KA_GATEWAY_URL/health" 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
+        gw_state="online ($KA_GATEWAY_URL)"
       fi
     elif command -v wget >/dev/null 2>&1; then
-      if wget -qO- -T 5 "\$KA_GATEWAY_URL/health" 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
-        gw_state="online (\$KA_GATEWAY_URL)"
+      if wget -qO- -T 5 "$KA_GATEWAY_URL/health" 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
+        gw_state="online ($KA_GATEWAY_URL)"
       fi
     fi
     global_state='disabled (Google default)'
-    if [ -f "\$KA_SETTINGS_PATH" ] && grep -q '"enabled"[[:space:]]*:[[:space:]]*true' "\$KA_SETTINGS_PATH" 2>/dev/null; then
+    if [ -f "$KA_SETTINGS_PATH" ] && grep -q '"enabled"[[:space:]]*:[[:space:]]*true' "$KA_SETTINGS_PATH" 2>/dev/null; then
       global_state='enabled'
     fi
-    printf 'Gateway: %s\n' "\$gw_state"
-    printf 'Global:  %s\n' "\$global_state"
-    printf 'Mode:    %s\n' "\$KA_MODE"
+    printf 'Gateway: %s\n' "$gw_state"
+    printf 'Global:  %s\n' "$global_state"
+    printf 'Mode:    %s\n' "$KA_MODE"
     exit 0
     ;;
   uninstall)
     disable_global
-    rm -f "\$KA_CMD_PATH"
-${uninstall_launcher_line}
-    rm -rf "\$KA_STATE_DIR"
+    rm -f "$KA_CMD_PATH"
+EOF
+    if [ "$mode" = 'both' ]; then
+      cat >> "$cmd_path" <<EOF
+    rm -rf $(sq "$launcher_path")
+EOF
+    fi
+    cat >> "$cmd_path" <<'EOF'
+    rm -rf "$KA_STATE_DIR"
     printf 'Uninstalled cleanly.\n'
     exit 0
     ;;
-${app_cmd_case}
+EOF
+    if [ "$mode" = 'both' ]; then
+      cat >> "$cmd_path" <<EOF
+  app)
+    shift
+    if [ "\$#" -gt 0 ]; then
+      exec $(sq "$app_script_path") "\$@"
+    else
+      exec $(sq "$app_script_path")
+    fi
+    ;;
+EOF
+    fi
+    cat >> "$cmd_path" <<'EOF'
 esac
 
-if [ ! -f "\$KA_CLI_PATH" ] && [ ! -x "\$KA_CLI_PATH" ]; then
+if [ ! -f "$KA_CLI_PATH" ] && [ ! -x "$KA_CLI_PATH" ]; then
   printf 'CLI executable not found. Re-run the installer.\n' >&2
   exit 1
 fi
 
-export AGY_LLM_GATEWAY_URL="\$KA_GATEWAY_URL"
-export AGY_LLM_GATEWAY_API_KEY="\$KA_GATEWAY_KEY"
+export AGY_LLM_GATEWAY_URL="$KA_GATEWAY_URL"
+export AGY_LLM_GATEWAY_API_KEY="$KA_GATEWAY_KEY"
 export AGY_LLM_GATEWAY_WIRE_PROTOCOL='openai'
 
-if [ "\$#" -gt 0 ]; then
-  exec "\$KA_CLI_PATH" "\$@"
+if [ "$#" -gt 0 ]; then
+  exec "$KA_CLI_PATH" "$@"
 else
-  exec "\$KA_CLI_PATH"
+  exec "$KA_CLI_PATH"
 fi
 EOF
     chmod +x "$cmd_path"

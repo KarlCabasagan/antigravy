@@ -496,8 +496,15 @@ test('macOS Both CLI + App install sets up agy-ka and Antigravy.app and uninstal
 
     const kaCmd = path.join(sb.binDir, 'agy-ka')
     const bundleDir = path.join(sb.home, 'Applications', 'Antigravy.app')
+    const appScript = path.join(sb.home, '.local', 'share', 'karulito', 'antigravy-app.sh')
     assert.equal(fs.existsSync(kaCmd), true)
     assert.equal(fs.existsSync(bundleDir), true)
+    assertBash32Portable(kaCmd)
+    assertBash32Portable(appScript)
+    for (const f of [kaCmd, appScript]) {
+      const syn = spawnSync(BASH_PATH, ['-n', toBashPath(f)], { encoding: 'utf8' })
+      assert.equal(syn.status, 0, syn.stderr)
+    }
 
     const helpRes = runPosixCmd(sb, kaCmd, ['--help'])
     assert.equal(helpRes.status, 0, helpRes.stderr)
@@ -533,8 +540,22 @@ test('POSIX installer exits non-zero without writing files when neither CLI nor 
   }
 })
 
+function assertBash32Portable(filePath) {
+  const lines = fs.readFileSync(filePath, 'utf8').split('\n')
+  lines.forEach((line, idx) => {
+    const ln = idx + 1
+    assert.equal(/\$\([^)]*<</.test(line), false, `Heredoc inside $(...) breaks macOS Bash 3.2 at ${filePath}:${ln}`)
+    assert.equal(/\bdeclare\s+-[aAnlur]\b/.test(line), false, `Bash 4+ declare at ${filePath}:${ln}`)
+    assert.equal(/\$\{[^}]*(,,|\^\^|@Q|@P|@U|@L)\}/.test(line), false, `Bash 4+ expansion at ${filePath}:${ln}`)
+    assert.equal(/\b(mapfile|readarray)\b/.test(line), false, `Bash 4+ array builtin at ${filePath}:${ln}`)
+    assert.equal(/\|&|;;&/.test(line), false, `Bash 4+ operator at ${filePath}:${ln}`)
+    assert.equal(/\bsed\s+-i\b|\breadlink\s+-f\b|\bgrep\s+-[a-zA-Z]*P\b/.test(line), false, `GNU-only flag at ${filePath}:${ln}`)
+  })
+}
+
 test('Repository audit and install.sh LF, no-BOM, syntax, and stdin pipe (curl | bash) check', { skip: !BASH_PATH }, () => {
   assertCleanFilesInDir(REPO_ROOT)
+  assertBash32Portable(SH_INSTALLER_PATH)
   const bytes = fs.readFileSync(SH_INSTALLER_PATH)
   assert.notEqual(bytes[0], 0xef, 'install.sh must not have a UTF-8 BOM')
   assert.equal(bytes.includes(0x0d), false, 'install.sh must use LF line endings only')
