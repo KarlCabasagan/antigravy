@@ -9,10 +9,92 @@ import { fileURLToPath } from 'node:url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
 const INSTALLER_PATH = path.join(REPO_ROOT, 'install.ps1')
+const SH_INSTALLER_PATH = path.join(REPO_ROOT, 'install.sh')
+const IS_WINDOWS = process.platform === 'win32'
+
+function resolveBash() {
+  if (!IS_WINDOWS) return '/bin/bash'
+  for (const candidate of [
+    'C:\\Program Files\\Git\\bin\\bash.exe',
+    'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+  ]) {
+    if (fs.existsSync(candidate)) return candidate
+  }
+  return null
+}
+
+const BASH_PATH = resolveBash()
+
+function toBashPath(p) {
+  if (!IS_WINDOWS || p === 'NONE') return p
+  return p.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`)
+}
+
+function createPosixSandbox() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ka-sh-'))
+  const home = path.join(root, 'Home')
+  const binDir = path.join(home, '.local', 'bin')
+  const appMacBundle = path.join(home, 'Targets', 'Antigravity.app')
+  const appMacExec = path.join(appMacBundle, 'Contents', 'MacOS', 'Antigravity')
+  const appLinuxDir = path.join(home, '.local', 'opt', 'antigravity')
+  const appLinuxExec = path.join(appLinuxDir, 'Antigravity')
+  fs.mkdirSync(binDir, { recursive: true })
+  fs.mkdirSync(path.dirname(appMacExec), { recursive: true })
+  fs.mkdirSync(appLinuxDir, { recursive: true })
+
+  const mockCli = path.join(binDir, 'agy')
+  fs.writeFileSync(
+    mockCli,
+    '#!/usr/bin/env bash\nprintf \'MOCK_AGY url=%s proto=%s args=%s\\n\' "$AGY_LLM_GATEWAY_URL" "$AGY_LLM_GATEWAY_WIRE_PROTOCOL" "$*"\n',
+    'utf8'
+  )
+  fs.chmodSync(mockCli, 0o755)
+
+  const appBody =
+    '#!/usr/bin/env bash\nprintf \'MOCK_APP url=%s key=%s proto=%s args=%s\\n\' "$AGY_LLM_GATEWAY_URL" "$AGY_LLM_GATEWAY_API_KEY" "$AGY_LLM_GATEWAY_WIRE_PROTOCOL" "$*"\n'
+  fs.writeFileSync(appMacExec, appBody, 'utf8')
+  fs.chmodSync(appMacExec, 0o755)
+  fs.writeFileSync(appLinuxExec, appBody, 'utf8')
+  fs.chmodSync(appLinuxExec, 0o755)
+
+  return { root, home, binDir, mockCli, appMacBundle, appLinuxExec }
+}
+
+function runShInstaller(sandbox, { osName, cliPath, appPath, extraPath }) {
+  const posixHome = toBashPath(sandbox.home)
+  const sep = IS_WINDOWS ? ';' : ':'
+  const pathVal = extraPath ? `${toBashPath(extraPath)}${sep}${process.env.PATH}` : process.env.PATH
+  return spawnSync(BASH_PATH, [toBashPath(SH_INSTALLER_PATH)], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HOME: posixHome,
+      PATH: pathVal,
+      KA_TEST_OS: osName,
+      KA_TEST_HOME: posixHome,
+      KA_TEST_CLI_PATH: toBashPath(cliPath),
+      KA_TEST_APP_PATH: toBashPath(appPath),
+    },
+  })
+}
+
+function runPosixCmd(sandbox, scriptPath, args = [], extraEnv = {}) {
+  const posixHome = toBashPath(sandbox.home)
+  return spawnSync(BASH_PATH, [toBashPath(scriptPath), ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HOME: posixHome,
+      KA_TEST_HOME: posixHome,
+      ...extraEnv,
+    },
+  })
+}
 
 const ALLOWED_URL_PREFIXES = [
   'https://karulito-gateway.vercel.app',
   'https://github.com/KarlCabasagan/antigravy',
+  'http://www.apple.com/DTDs/PropertyList-1.0.dtd',
 ]
 const URL_RE = /https?:\/\/[^\s"'`<>)]+/gi
 const EXTRA_FORBIDDEN_RE = process.env.KA_EXTRA_FORBIDDEN_RE
@@ -82,7 +164,7 @@ function assertCleanFilesInDir(dir) {
     const full = path.join(dir, entry.name)
     if (entry.isDirectory()) {
       assertCleanFilesInDir(full)
-    } else if (/\.(mjs|js|ps1|cmd|vbs|md|json|txt)$/i.test(entry.name)) {
+    } else if (/\.(mjs|js|ps1|sh|cmd|vbs|md|json|txt)$/i.test(entry.name)) {
       const text = fs.readFileSync(full, 'utf8')
       const urls = text.match(URL_RE) || []
       for (const u of urls) {
@@ -97,7 +179,7 @@ function assertCleanFilesInDir(dir) {
   }
 }
 
-test('CLI-only install hides app version completely and supports enable/disable/uninstall', () => {
+test('CLI-only install hides app version completely and supports enable/disable/uninstall', { skip: !IS_WINDOWS }, () => {
   const sb = createSandbox()
   try {
     const res = runInstaller(sb, { cliPath: sb.mockCli, appPath: 'NONE' })
@@ -171,7 +253,7 @@ test('CLI-only install hides app version completely and supports enable/disable/
   }
 })
 
-test('App-only install creates Antigravy Start Menu shortcut and hides CLI completely', () => {
+test('App-only install creates Antigravy Start Menu shortcut and hides CLI completely', { skip: !IS_WINDOWS }, () => {
   const sb = createSandbox()
   try {
     const res = runInstaller(sb, { cliPath: 'NONE', appPath: sb.mockApp })
@@ -192,7 +274,7 @@ test('App-only install creates Antigravy Start Menu shortcut and hides CLI compl
   }
 })
 
-test('Both CLI + App install sets up agy-ka and Antigravy together cleanly', () => {
+test('Both CLI + App install sets up agy-ka and Antigravy together cleanly', { skip: !IS_WINDOWS }, () => {
   const sb = createSandbox()
   try {
     const res = runInstaller(sb, { cliPath: sb.mockCli, appPath: sb.mockApp })
@@ -215,7 +297,7 @@ test('Both CLI + App install sets up agy-ka and Antigravy together cleanly', () 
   }
 })
 
-test('Installer exits non-zero without writing files if neither CLI nor App is installed', () => {
+test('Installer exits non-zero without writing files if neither CLI nor App is installed', { skip: !IS_WINDOWS }, () => {
   const sb = createSandbox()
   try {
     const res = runInstaller(sb, { cliPath: 'NONE', appPath: 'NONE' })
@@ -228,7 +310,7 @@ test('Installer exits non-zero without writing files if neither CLI nor App is i
   }
 })
 
-test('Repository URL allowlist audit and UTF-8 no-BOM check for iex compatibility', () => {
+test('Repository URL allowlist audit and UTF-8 no-BOM check for iex compatibility', { skip: !IS_WINDOWS }, () => {
   assertCleanFilesInDir(REPO_ROOT)
   const bytes = fs.readFileSync(INSTALLER_PATH)
   assert.notEqual(bytes[0], 0xef, 'install.ps1 must not have a UTF-8 BOM for PowerShell 5.1 iex')
@@ -259,6 +341,224 @@ test('Repository URL allowlist audit and UTF-8 no-BOM check for iex compatibilit
     )
     assert.equal(res.status, 0, res.stderr)
     assert.equal(fs.existsSync(path.join(sb.cliBin, 'agy-ka.cmd')), true)
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true })
+  }
+})
+
+test('Linux CLI-only install hides app version completely and forwards flags cleanly', { skip: !BASH_PATH }, () => {
+  const sb = createPosixSandbox()
+  try {
+    const res = runShInstaller(sb, {
+      osName: 'Linux',
+      cliPath: sb.mockCli,
+      appPath: 'NONE',
+      extraPath: sb.binDir,
+    })
+    assert.equal(res.status, 0, res.stderr)
+    const out = `${res.stdout}\n${res.stderr}`
+    assert.match(out, /agy-ka/)
+    assert.doesNotMatch(out, /Antigravy|\.desktop|Antigravy\.app|Applications/i)
+
+    const kaCmd = path.join(sb.binDir, 'agy-ka')
+    const stateDir = path.join(sb.home, '.local', 'share', 'karulito')
+    assert.equal(fs.existsSync(kaCmd), true)
+    assert.equal(fs.existsSync(path.join(stateDir, 'antigravy-app.sh')), false)
+    assert.equal(fs.existsSync(path.join(sb.home, '.local', 'share', 'applications', 'antigravy.desktop')), false)
+    assert.doesNotMatch(fs.readFileSync(kaCmd, 'utf8'), /Antigravy|\.desktop|Antigravy\.app|agy-ka app/i)
+    assertCleanFilesInDir(stateDir)
+
+    const shortHelp = runPosixCmd(sb, kaCmd, ['-h'])
+    assert.equal(shortHelp.status, 0, shortHelp.stderr)
+    assert.match(shortHelp.stdout, /agy-ka/)
+    assert.doesNotMatch(shortHelp.stdout, /Antigravy/i)
+
+    const longHelp = runPosixCmd(sb, kaCmd, ['--help'])
+    assert.equal(longHelp.status, 0, longHelp.stderr)
+    assert.doesNotMatch(longHelp.stdout, /Antigravy/i)
+
+    const passthrough = runPosixCmd(sb, kaCmd, ['models'])
+    assert.equal(passthrough.status, 0, passthrough.stderr)
+    assert.match(passthrough.stdout, /MOCK_AGY url=https:\/\/karulito-gateway\.vercel\.app proto=openai args=models/)
+
+    const printFlag = runPosixCmd(sb, kaCmd, ['-p', 'Reply with exactly PONG', '--model', 'Karulito Auto', '--print-timeout', '60s'])
+    assert.equal(printFlag.status, 0, printFlag.stderr)
+    assert.match(printFlag.stdout, /-p Reply with exactly PONG --model Karulito Auto --print-timeout 60s/)
+
+    const subHelp = runPosixCmd(sb, kaCmd, ['models', '--help'])
+    assert.equal(subHelp.status, 0, subHelp.stderr)
+    assert.match(subHelp.stdout, /MOCK_AGY .*args=models --help/)
+
+    const settingsDir = path.join(sb.home, '.antigravity')
+    fs.mkdirSync(settingsDir, { recursive: true })
+    const settingsPath = path.join(settingsDir, 'settings.json')
+    fs.writeFileSync(settingsPath, JSON.stringify({ theme: 'dark' }), 'utf8')
+
+    const enRes = runPosixCmd(sb, kaCmd, ['enable'])
+    assert.equal(enRes.status, 0, enRes.stderr)
+    const enabled = JSON.parse(fs.readFileSync(settingsPath, 'utf8'))
+    assert.equal(enabled.theme, 'dark')
+    assert.equal(enabled.gateway.enabled, true)
+    assert.equal(enabled.gateway.wireProtocol, 'openai')
+    assert.equal(enabled.models.defaultModelId, 'Karulito Auto')
+
+    const disRes = runPosixCmd(sb, kaCmd, ['disable'])
+    assert.equal(disRes.status, 0, disRes.stderr)
+    assert.deepEqual(JSON.parse(fs.readFileSync(settingsPath, 'utf8')), { theme: 'dark' })
+
+    const unRes = runPosixCmd(sb, kaCmd, ['uninstall'])
+    assert.equal(unRes.status, 0, unRes.stderr)
+    assert.equal(fs.existsSync(kaCmd), false)
+    assert.equal(fs.existsSync(stateDir), false)
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true })
+  }
+})
+
+test('Linux App-only install creates desktop entry, launches with gateway env, and hides CLI', { skip: !BASH_PATH }, () => {
+  const sb = createPosixSandbox()
+  try {
+    const res = runShInstaller(sb, {
+      osName: 'Linux',
+      cliPath: 'NONE',
+      appPath: sb.appLinuxExec,
+    })
+    assert.equal(res.status, 0, res.stderr)
+    const out = `${res.stdout}\n${res.stderr}`
+    assert.match(out, /Antigravy/)
+    assert.doesNotMatch(out, /agy-ka/i)
+
+    const stateDir = path.join(sb.home, '.local', 'share', 'karulito')
+    const desktopPath = path.join(sb.home, '.local', 'share', 'applications', 'antigravy.desktop')
+    const appScript = path.join(stateDir, 'antigravy-app.sh')
+    assert.equal(fs.existsSync(path.join(sb.binDir, 'agy-ka')), false)
+    assert.equal(fs.existsSync(desktopPath), true)
+    assert.equal(fs.existsSync(appScript), true)
+    assert.match(fs.readFileSync(desktopPath, 'utf8'), /Name=Antigravy/)
+    assert.doesNotMatch(fs.readFileSync(desktopPath, 'utf8'), /agy-ka/i)
+    assert.doesNotMatch(fs.readFileSync(appScript, 'utf8'), /agy-ka/i)
+
+    const launchRes = runPosixCmd(sb, appScript, [], { KA_TEST_RUNNING_APP: '0', KA_TEST_SYNC_APP: '1' })
+    assert.equal(launchRes.status, 0, launchRes.stderr)
+    assert.match(launchRes.stdout, /MOCK_APP url=https:\/\/karulito-gateway\.vercel\.app .*proto=openai/)
+
+    const unRes = runPosixCmd(sb, path.join(stateDir, 'uninstall.sh'))
+    assert.equal(unRes.status, 0, unRes.stderr)
+    assert.equal(fs.existsSync(desktopPath), false)
+    assert.equal(fs.existsSync(stateDir), false)
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true })
+  }
+})
+
+test('macOS App-only install creates Antigravy.app bundle and hides CLI', { skip: !BASH_PATH }, () => {
+  const sb = createPosixSandbox()
+  try {
+    const res = runShInstaller(sb, {
+      osName: 'Darwin',
+      cliPath: 'NONE',
+      appPath: sb.appMacBundle,
+    })
+    assert.equal(res.status, 0, res.stderr)
+    const out = `${res.stdout}\n${res.stderr}`
+    assert.match(out, /Antigravy/)
+    assert.doesNotMatch(out, /agy-ka/i)
+
+    const bundleDir = path.join(sb.home, 'Applications', 'Antigravy.app')
+    const bundleExec = path.join(bundleDir, 'Contents', 'MacOS', 'Antigravy')
+    const plist = path.join(bundleDir, 'Contents', 'Info.plist')
+    assert.equal(fs.existsSync(path.join(sb.binDir, 'agy-ka')), false)
+    assert.equal(fs.existsSync(plist), true)
+    assert.equal(fs.existsSync(bundleExec), true)
+    assert.match(fs.readFileSync(plist, 'utf8'), /<string>Antigravy<\/string>/)
+
+    const launchRes = runPosixCmd(sb, bundleExec, [], { KA_TEST_RUNNING_APP: '0', KA_TEST_SYNC_APP: '1' })
+    assert.equal(launchRes.status, 0, launchRes.stderr)
+    assert.match(launchRes.stdout, /MOCK_APP url=https:\/\/karulito-gateway\.vercel\.app .*proto=openai/)
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true })
+  }
+})
+
+test('macOS Both CLI + App install sets up agy-ka and Antigravy.app and uninstalls both', { skip: !BASH_PATH }, () => {
+  const sb = createPosixSandbox()
+  try {
+    const res = runShInstaller(sb, {
+      osName: 'Darwin',
+      cliPath: sb.mockCli,
+      appPath: sb.appMacBundle,
+      extraPath: sb.binDir,
+    })
+    assert.equal(res.status, 0, res.stderr)
+    const out = `${res.stdout}\n${res.stderr}`
+    assert.match(out, /agy-ka/)
+    assert.match(out, /Antigravy/)
+
+    const kaCmd = path.join(sb.binDir, 'agy-ka')
+    const bundleDir = path.join(sb.home, 'Applications', 'Antigravy.app')
+    assert.equal(fs.existsSync(kaCmd), true)
+    assert.equal(fs.existsSync(bundleDir), true)
+
+    const helpRes = runPosixCmd(sb, kaCmd, ['--help'])
+    assert.equal(helpRes.status, 0, helpRes.stderr)
+    assert.match(helpRes.stdout, /agy-ka app/)
+    assert.match(helpRes.stdout, /Antigravy/)
+
+    const appLaunch = runPosixCmd(sb, kaCmd, ['app'], { KA_TEST_RUNNING_APP: '0', KA_TEST_SYNC_APP: '1' })
+    assert.equal(appLaunch.status, 0, appLaunch.stderr)
+    assert.match(appLaunch.stdout, /MOCK_APP url=https:\/\/karulito-gateway\.vercel\.app .*proto=openai/)
+
+    const unRes = runPosixCmd(sb, kaCmd, ['uninstall'])
+    assert.equal(unRes.status, 0, unRes.stderr)
+    assert.equal(fs.existsSync(kaCmd), false)
+    assert.equal(fs.existsSync(bundleDir), false)
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true })
+  }
+})
+
+test('POSIX installer exits non-zero without writing files when neither CLI nor App exists', { skip: !BASH_PATH }, () => {
+  const sb = createPosixSandbox()
+  try {
+    const res = runShInstaller(sb, {
+      osName: 'Linux',
+      cliPath: 'NONE',
+      appPath: 'NONE',
+    })
+    assert.notEqual(res.status, 0)
+    assert.equal(fs.existsSync(path.join(sb.home, '.local', 'share', 'karulito')), false)
+    assert.equal(fs.existsSync(path.join(sb.binDir, 'agy-ka')), false)
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true })
+  }
+})
+
+test('Repository audit and install.sh LF, no-BOM, syntax, and stdin pipe (curl | bash) check', { skip: !BASH_PATH }, () => {
+  assertCleanFilesInDir(REPO_ROOT)
+  const bytes = fs.readFileSync(SH_INSTALLER_PATH)
+  assert.notEqual(bytes[0], 0xef, 'install.sh must not have a UTF-8 BOM')
+  assert.equal(bytes.includes(0x0d), false, 'install.sh must use LF line endings only')
+
+  const syntax = spawnSync(BASH_PATH, ['-n', toBashPath(SH_INSTALLER_PATH)], { encoding: 'utf8' })
+  assert.equal(syntax.status, 0, syntax.stderr)
+
+  const sb = createPosixSandbox()
+  try {
+    const posixHome = toBashPath(sb.home)
+    const piped = spawnSync(BASH_PATH, ['-s'], {
+      input: bytes,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: posixHome,
+        KA_TEST_OS: 'Linux',
+        KA_TEST_HOME: posixHome,
+        KA_TEST_CLI_PATH: toBashPath(sb.mockCli),
+        KA_TEST_APP_PATH: 'NONE',
+      },
+    })
+    assert.equal(piped.status, 0, piped.stderr)
+    assert.equal(fs.existsSync(path.join(sb.binDir, 'agy-ka')), true)
   } finally {
     fs.rmSync(sb.root, { recursive: true, force: true })
   }
