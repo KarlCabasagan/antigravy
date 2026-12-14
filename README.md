@@ -1,10 +1,16 @@
 # Antigravy & agy-ka
 
-One-command setup for **Karulito** specialty AI models across your terminal (`agy-ka`) and desktop (**Antigravy**), with zero repo cloning, zero local Node.js runtime required, and zero changes to your default Google sign-in.
+One-command setup for **Karulito** specialty AI models across your terminal (`agy-ka`) and desktop (**Antigravy**) on **macOS, Linux, and Windows**, with zero repo cloning, zero required local Node.js runtime, and zero changes to your default Google sign-in.
 
-## Quick Install (Windows)
+## Quick Install
 
-Paste this single command into PowerShell:
+**macOS & Linux:**
+
+```bash
+curl -fsSL https://karulito-gateway.vercel.app/install.sh | bash
+```
+
+**Windows (PowerShell):**
 
 ```powershell
 irm https://karulito-gateway.vercel.app/install.ps1 | iex
@@ -12,7 +18,7 @@ irm https://karulito-gateway.vercel.app/install.ps1 | iex
 
 The installer automatically detects what is installed on your machine:
 - **CLI only:** installs `agy-ka` into your existing CLI `bin` directory (`PATH`) and keeps everything CLI-focused.
-- **Desktop App only:** creates the **Antigravy** Start Menu shortcut and desktop launcher.
+- **Desktop App only:** creates the **Antigravy** launcher for your OS (macOS `~/Applications/Antigravy.app`, Linux `~/.local/share/applications/antigravy.desktop`, or Windows Start Menu shortcut).
 - **Both installed:** configures both `agy-ka` and **Antigravy** side by side.
 
 ## Architecture
@@ -57,6 +63,7 @@ The installer automatically detects what is installed on your machine:
 
 - **Side-by-side coexistence:** Normal `agy` and the standard desktop app stay on your Google sign-in unless you explicitly run `agy-ka enable`.
 - **Single-instance desktop lock:** Close any open desktop app windows before launching **Antigravy** (or run `agy-ka app --restart` if CLI is also installed).
+- **Custom Linux desktop extract path:** If you extracted the Linux desktop archive outside standard locations (`~/.local/opt/antigravity`, `~/Applications`, `/opt`), run the installer with `ANTIGRAVY_APP_PATH=/path/to/Antigravity curl -fsSL https://karulito-gateway.vercel.app/install.sh | bash`.
 - **Privacy & Acceptable Use:** See [SECURITY.md](SECURITY.md). Prompts routed through Karulito models may be logged to improve services; do not send secrets or sensitive data, and do not probe backend routing infrastructure.
 
 ## Development & Tests
